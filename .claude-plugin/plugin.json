@@ -1,0 +1,5 @@
+{
+  "name": "clippy-ai",
+  "version": "1.0.0",
+  "description": "Wakes the Clippy overlay from Claude Code sessions, including the desktop Code tab."
+}

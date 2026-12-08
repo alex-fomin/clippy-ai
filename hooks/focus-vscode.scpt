@@ -12,6 +12,7 @@ on activateIfRunning(processName, appName)
 	return false
 end activateIfRunning
 
+if activateIfRunning("Claude", "Claude") then return
 if activateIfRunning("Cursor", "Cursor") then return
 if activateIfRunning("Code", "Visual Studio Code") then return
 if activateIfRunning("Ghostty", "Ghostty") then return

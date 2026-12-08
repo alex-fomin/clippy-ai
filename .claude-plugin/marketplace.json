@@ -1,0 +1,14 @@
+{
+  "name": "clippy-local",
+  "description": "Local Clippy overlay plugin",
+  "owner": {
+    "name": "Alex Fomin"
+  },
+  "plugins": [
+    {
+      "name": "clippy-ai",
+      "source": "./",
+      "description": "Wakes the Clippy overlay from Claude Code sessions, including the desktop Code tab."
+    }
+  ]
+}
