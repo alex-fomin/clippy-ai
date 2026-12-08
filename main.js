@@ -1,18 +1,38 @@
 const { app, BrowserWindow, Tray, Menu, screen, ipcMain, nativeImage } = require("electron");
 const path = require("path");
 const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const { execFile } = require("child_process");
 const { WebSocketServer } = require("ws");
 
-app.disableHardwareAcceleration();
+// Windows needs this for a transparent overlay. On macOS it blurs the sprite.
+if (process.platform === "win32") {
+  app.disableHardwareAcceleration();
+}
 
-// Detect system language
 let systemLang = "en";
-try {
-  const { execSync } = require("child_process");
-  const locale = execSync('powershell.exe -NoProfile -Command "(Get-Culture).TwoLetterISOLanguageName"', { timeout: 3000 }).toString().trim().toLowerCase();
-  if (locale === "de") systemLang = "de";
-  console.log("System language:", systemLang);
-} catch { console.log("Language detection failed, defaulting to en"); }
+
+function detectLanguage() {
+  try {
+    const locale = app.getLocale().toLowerCase();
+    systemLang = locale.startsWith("de") ? "de" : "en";
+    console.log("System language:", systemLang, "locale:", locale);
+  } catch (e) {
+    console.log("Language detection failed, defaulting to en:", e.message);
+  }
+}
+
+function pinWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (process.platform === "darwin") {
+    win.setAlwaysOnTop(true, "floating");
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.setFullScreenable(false);
+  } else {
+    win.setAlwaysOnTop(true);
+  }
+}
 
 let win = null;
 let tray = null;
@@ -40,13 +60,16 @@ function createWindow() {
     skipTaskbar: true,
     resizable: false,
     hasShadow: false,
-    type: "toolbar",
+    type: process.platform === "darwin" ? "panel" : "toolbar",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
     },
   });
 
+  pinWindow();
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
 
   win.webContents.on("did-finish-load", () => {
@@ -80,6 +103,7 @@ function createTray() {
       }
     }
     const icon = nativeImage.createFromBuffer(buf, { width: size, height: size });
+    if (process.platform === "darwin") icon.setTemplateImage(true);
     tray = new Tray(icon);
     tray.setToolTip("Clippy AI");
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -89,7 +113,8 @@ function createTray() {
       { label: "Quit", click: () => { quitting = true; app.quit(); } },
     ]));
     tray.on("click", () => win && (win.isVisible() ? win.hide() : win.show()));
-  } catch (e) { console.log("Tray error:", e.message); }
+    return true;
+  } catch (e) { console.log("Tray error:", e.message); return false; }
 }
 
 function startServer() {
@@ -160,8 +185,11 @@ let serverRefs;
 
 app.on("ready", () => {
   console.log("App ready");
+  detectLanguage();
+  if (process.platform === "darwin") app.dock.hide();
   createWindow();
-  createTray();
+  const trayOk = createTray();
+  if (process.platform === "darwin" && !trayOk) app.dock.show();
   serverRefs = startServer();
   setupAutostart();
 
@@ -176,23 +204,14 @@ app.on("ready", () => {
     try {
       // Temporarily drop alwaysOnTop so target app can grab focus
       if (win) win.setAlwaysOnTop(false);
-      const { exec } = require("child_process");
-
-      if (process.platform === "darwin") {
-        const script = path.join(__dirname, "hooks", "focus-vscode.scpt");
-        exec(`osascript "${script}"`, { timeout: 3000 },
-          (err) => {
-            if (err) console.log("focus-vscode err:", err.message);
-            setTimeout(() => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true); }, 500);
-          });
-      } else {
-        const script = path.join(__dirname, "hooks", "focus-vscode.ps1");
-        exec(`powershell.exe -NoProfile -File "${script}"`, { timeout: 3000 },
-          (err) => {
-            if (err) console.log("focus-vscode err:", err.message);
-            setTimeout(() => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true); }, 500);
-          });
-      }
+      const script = path.join(__dirname, "hooks", process.platform === "darwin" ? "focus-vscode.scpt" : "focus-vscode.ps1");
+      const cmd = process.platform === "darwin"
+        ? ["osascript", [script]]
+        : ["powershell.exe", ["-NoProfile", "-File", script]];
+      execFile(cmd[0], cmd[1], { timeout: 3000 }, (err) => {
+        if (err) console.log("focus-vscode err:", err.message);
+        setTimeout(() => pinWindow(), 500);
+      });
     } catch (e) { console.log("focus-vscode err:", e.message); }
   });
 
@@ -223,7 +242,49 @@ app.on("ready", () => {
 });
 
 // ====== Autostart (9) ======
+function xmlEscape(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function setupMacLoginItem() {
+  const agentDir = path.join(os.homedir(), "Library", "LaunchAgents");
+  fs.mkdirSync(agentDir, { recursive: true });
+  const label = "com.clippy-ai";
+  const plistPath = path.join(agentDir, `${label}.plist`);
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(process.execPath)}</string>
+    <string>${xmlEscape(__dirname)}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+</dict>
+</plist>
+`;
+  fs.writeFileSync(plistPath, plist, "utf8");
+  console.log("Autostart installed:", plistPath);
+}
+
 function setupAutostart() {
+  if (process.platform === "darwin") {
+    try {
+      setupMacLoginItem();
+    } catch (e) { console.log("Autostart setup error:", e.message); }
+    return;
+  }
+  if (process.platform !== "win32") return;
   try {
     const { execSync } = require("child_process");
     const launchScript = path.join(__dirname, "launch.js").replace(/\\/g, "\\\\");

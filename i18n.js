@@ -207,15 +207,8 @@ const translations = {
 };
 
 function detectLanguage() {
-  try {
-    const { execSync } = require("child_process");
-    // Windows: check system locale
-    const locale = execSync("powershell.exe -NoProfile -Command \"(Get-Culture).TwoLetterISOLanguageName\"", { timeout: 3000 }).toString().trim().toLowerCase();
-    if (locale === "de") return "de";
-    return "en";
-  } catch {
-    return "en";
-  }
+  const locale = (Intl.DateTimeFormat().resolvedOptions().locale || process.env.LANG || "en").toLowerCase();
+  return locale.startsWith("de") ? "de" : "en";
 }
 
 function getStrings(lang) {

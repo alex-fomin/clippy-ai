@@ -1,27 +1,20 @@
--- Try to activate VS Code, then Terminal, then iTerm
-try
-    tell application "System Events"
-        if (exists (processes where name is "Code")) then
-            tell application "Visual Studio Code" to activate
-            return
-        end if
-    end tell
-end try
+-- Bring the editor or terminal forward. activate launches an app, so only
+-- call it when System Events already sees the process.
+on activateIfRunning(processName, appName)
+	try
+		tell application "System Events"
+			if (exists (processes where name is processName)) then
+				tell application appName to activate
+				return true
+			end if
+		end tell
+	end try
+	return false
+end activateIfRunning
 
-try
-    tell application "System Events"
-        if (exists (processes where name is "Terminal")) then
-            tell application "Terminal" to activate
-            return
-        end if
-    end tell
-end try
-
-try
-    tell application "System Events"
-        if (exists (processes where name is "iTerm2")) then
-            tell application "iTerm" to activate
-            return
-        end if
-    end tell
-end try
+if activateIfRunning("Cursor", "Cursor") then return
+if activateIfRunning("Code", "Visual Studio Code") then return
+if activateIfRunning("Ghostty", "Ghostty") then return
+if activateIfRunning("Warp", "Warp") then return
+if activateIfRunning("Terminal", "Terminal") then return
+if activateIfRunning("iTerm2", "iTerm") then return
