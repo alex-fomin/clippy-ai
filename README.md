@@ -29,6 +29,24 @@ npm run setup    # install deps + build + install Claude Code hooks
 npm start        # unleash the paperclip
 ```
 
+## Claude Code hooks
+
+The desktop Code tab reads hooks from the local plugin, not from `~/.claude/settings.json`.
+
+macOS and Linux:
+
+```bash
+./install-claude-hooks.sh
+```
+
+Windows:
+
+```powershell
+powershell -File .\install-claude-hooks.ps1
+```
+
+Both register the `clippy-ai@clippy-local` plugin. On Windows the hook commands run through `hooks/run-notify.ps1`. Open a new Code session afterwards, and start the overlay with `npm start`.
+
 ## Features
 
 - **Real Clippy** -- Authentic animations from the original clippyjs library. He taps, he waves, he judges you.
@@ -51,7 +69,9 @@ npm start        # unleash the paperclip
 | `npm run setup` | Install deps, build, install Claude Code hooks |
 | `npm start` | Launch Clippy AI |
 | `npm run build` | Rebuild renderer bundle |
-| `npm run install-hooks` | Install Claude Code hooks only |
+| `npm run install-hooks` | Install Claude Code hooks into `~/.claude/settings.json` |
+| `./install-claude-hooks.sh` | Register the Code-tab plugin (macOS and Linux) |
+| `powershell -File .\install-claude-hooks.ps1` | Register the Code-tab plugin (Windows) |
 | `npm run uninstall` | Remove all Claude Code hooks (he'll be back) |
 
 ## Interactions
@@ -65,7 +85,7 @@ npm start        # unleash the paperclip
 
 ## How It Works
 
-1. **Claude Code Hooks** in `~/.claude/settings.json` fire on every tool use, task completion, and user prompt
+1. **Claude Code hooks** from the `clippy-ai` plugin (or `~/.claude/settings.json`) fire on every tool use, task completion, and user prompt
 2. Hooks send events via HTTP to the Clippy AI Electron overlay (port 19542)
 3. Clippy AI plays animations, shows speech bubbles, and tracks your session context
 4. Clippy AI sleeps when nothing is happening and wakes up instantly -- like a cat that heard a can opener
