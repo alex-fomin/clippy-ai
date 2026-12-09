@@ -495,17 +495,29 @@ function onDoubleClick() {
 
 // ====== Bubble ======
 const QUICK_BUBBLE_MS = 2000;
-const STICKY_GRACE_MS = 1000;
 let bubbleSticky = false;
 let bubbleHideTimer = null;
-let stickyShownAt = 0;
 
 function dismissBubble() {
   clearTimeout(bubbleHideTimer);
   bubbleHideTimer = null;
   bubbleSticky = false;
-  stickyShownAt = 0;
   if (agent && agent.closeBalloon) agent.closeBalloon();
+}
+
+function stopBalloonTyping() {
+  const balloon = agent && agent._balloon;
+  if (!balloon) return;
+  window.clearTimeout(balloon._loop);
+  balloon._loop = null;
+  balloon._active = false;
+  balloon._hold = false;
+  balloon._addWord = undefined;
+  balloon._complete = undefined;
+  if (agent._queue) {
+    agent._queue.clear();
+    agent._queue._active = false;
+  }
 }
 
 function showBubble(text, sticky) {
@@ -514,8 +526,12 @@ function showBubble(text, sticky) {
   clearTimeout(bubbleHideTimer);
   bubbleHideTimer = null;
   bubbleSticky = !!sticky;
-  stickyShownAt = bubbleSticky ? Date.now() : 0;
-  agent.speak(text);
+  if (sticky && agent._balloon) {
+    stopBalloonTyping();
+    agent._balloon.speak(() => {}, text, true);
+  } else {
+    agent.speak(text);
+  }
   window.clippy.bubbleShow();
   if (!bubbleSticky) {
     bubbleHideTimer = setTimeout(() => {
@@ -584,9 +600,6 @@ function buildMessage(event) {
 function handleEvent(event) {
   if (!agent) return;
   if (event.source === "cursor" || event.source === "claude") lastSource = event.source;
-  if (bubbleSticky && event.type !== "task_complete" && event.type !== "question" && Date.now() - stickyShownAt >= STICKY_GRACE_MS) {
-    dismissBubble();
-  }
   trackStat(event); trackAction(event);
   noteSession(event);
 
@@ -614,13 +627,13 @@ function handleEvent(event) {
       const session = sessionOf(event);
       if (!session.request) session.request = cleanRequest(event.context?.topic || "");
       const msg = doneMessage(session, count, duration);
-      setTimeout(() => showBubble(msg, true), 150);
+      showBubble(msg, true);
       setTimeout(() => { if (currentState === "done") setState("idle"); }, 15000);
       break;
     }
     case "question": {
       setState("question"); playAnim("GetAttention", true);
-      setTimeout(() => showBubble(trunc(event.message || pick(t.question), 160), true), 150);
+      showBubble(trunc(event.message || pick(t.question), 160), true);
       break;
     }
     case "error": {
