@@ -1,6 +1,18 @@
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const path = require("path");
 const fs = require("fs");
+
+function installHooks() {
+  const script = process.platform === "win32" ? "install-claude-hooks.ps1" : "install-claude-hooks.sh";
+  const command = process.platform === "win32"
+    ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, script)]]
+    : ["sh", [path.join(__dirname, script)]];
+  const result = spawnSync(command[0], command[1], { cwd: __dirname, stdio: "inherit" });
+  if (result.error) console.log("Hook install skipped:", result.error.message);
+  else if (result.status) console.log("Hook install exited", result.status, "- starting overlay anyway");
+}
+
+installHooks();
 
 const electronPath = require("electron");
 const logPath = path.join(__dirname, "clippy.log");

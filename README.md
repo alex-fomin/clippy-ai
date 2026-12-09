@@ -45,7 +45,7 @@ Windows:
 powershell -File .\install-claude-hooks.ps1
 ```
 
-Both register the `clippy-ai@clippy-local` plugin. On Windows the hook commands run through `hooks/run-notify.ps1`. Open a new Code session afterwards, and start the overlay with `npm start`.
+Both register the `clippy-ai@clippy-local` plugin. On Windows the hook commands run through `hooks/run-notify.ps1`. `npm start` runs the installer for the current system and then launches the overlay. If `claude` is not on `PATH`, the overlay still starts. Open a new Code session after the first install.
 
 ## Features
 
@@ -67,7 +67,7 @@ Both register the `clippy-ai@clippy-local` plugin. On Windows the hook commands 
 | Command | Description |
 |---------|-------------|
 | `npm run setup` | Install deps, build, install Claude Code hooks |
-| `npm start` | Launch Clippy AI |
+| `npm start` | Install the Code-tab plugin, then launch Clippy AI |
 | `npm run build` | Rebuild renderer bundle |
 | `npm run install-hooks` | Install Claude Code hooks into `~/.claude/settings.json` |
 | `./install-claude-hooks.sh` | Register the Code-tab plugin (macOS and Linux) |
