@@ -1,15 +1,39 @@
 // Claude Clippy - with i18n support
 import { initAgent } from "./lib/index.mjs";
-import agentData from "./lib/agents/clippy/agent.mjs";
-import mapData from "./lib/agents/clippy/map.mjs";
-import soundData from "./lib/agents/clippy/sounds-mp3.mjs";
 import { de, en } from "./i18n.mjs";
 
-const ClippyLoader = {
-  agent: () => Promise.resolve({ default: agentData }),
-  map: () => Promise.resolve({ default: mapData }),
-  sound: () => Promise.resolve({ default: soundData }),
-};
+const CHARACTERS = [
+  { id: "clippy", label: "Clippy" },
+  { id: "bonzi", label: "Bonzi" },
+  { id: "f1", label: "F1" },
+  { id: "genie", label: "Genie" },
+  { id: "genius", label: "Genius" },
+  { id: "links", label: "Links" },
+  { id: "merlin", label: "Merlin" },
+  { id: "peedy", label: "Peedy" },
+  { id: "rocky", label: "Rocky" },
+  { id: "rover", label: "Rover" },
+];
+
+let lastSource = "claude";
+let muted = localStorage.getItem("clippy-ai-muted") === "1";
+let currentCharacter = localStorage.getItem("clippy-ai-character") || "clippy";
+if (!CHARACTERS.some((character) => character.id === currentCharacter)) currentCharacter = "clippy";
+let switching = false;
+let windowDragBound = false;
+let dragging = false;
+let dragDistance = 0;
+let dragStartX = 0;
+let dragStartY = 0;
+let clickTimer = null;
+const wrappedAnimators = new WeakSet();
+
+// A direct import() lets the bundler pull every sprite sheet into one file.
+const importAgent = new Function("id", "return import('./lib/agents/' + id + '/index.mjs')");
+
+function loadCharacter(id) {
+  return importAgent(id).then((mod) => initAgent(mod.default));
+}
 
 // ====== i18n ======
 let t = en; // default, overridden by main process
@@ -22,9 +46,13 @@ window.clippy.onSetLanguage((lang) => {
 let agent = null;
 let currentState = "idle";
 let idleTimeout = null;
-let _keepAwakeInterval = null;
 let lastBubbleTime = 0;
-const BUBBLE_THROTTLE_MS = 1800;
+const BUBBLE_THROTTLE_MS = 4500;
+const ANIM_HOLD_MS = 2800;
+let animName = "";
+let animStartedAt = 0;
+let pendingAnim = null;
+let pendingTimer = null;
 
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 function trunc(s, n) { return !s ? "" : s.length > n ? s.slice(0, n) + "..." : s; }
@@ -127,53 +155,332 @@ function getContextPhrase() {
   return phrases.length ? pick(phrases) : pick(t.dblclick);
 }
 
-// ====== Annoying Tips ======
-function startAnnoyingTips() {
-  function scheduleNext() {
-    setTimeout(() => {
-      if (agent && currentState !== "working") {
-        playAnim("GetAttention");
-        const msg = Math.random() < 0.5 && recentActions.length > 0 ? getContextPhrase() : pick(t.annoyingTips);
-        setTimeout(() => showBubble(msg), 150);
-      }
-      scheduleNext();
-    }, 45000 + Math.random() * 45000);
+// ====== Quiet advice ======
+// One factual note after every session has been quiet, not a joke on a timer.
+const ADVICE_AFTER_MS = 3 * 60 * 1000;
+const sessions = new Map();
+let adviceTimer = null;
+let adviceGiven = false;
+
+function sessionOf(event) {
+  const id = event.sessionId || "default";
+  let session = sessions.get(id);
+  if (!session) {
+    session = { busy: false, status: "idle", project: "", topic: "", request: "", question: "", files: new Map(), steps: 0, errors: 0, updatedAt: 0 };
+    sessions.set(id, session);
   }
-  scheduleNext();
+  return session;
+}
+
+function anyBusy() {
+  for (const session of sessions.values()) if (session.busy) return true;
+  return false;
+}
+
+function fileFrom(event) {
+  if (event.toolName !== "Edit" && event.toolName !== "Write") return "";
+  return (event.message || "").match(/[\w.-]+\.\w+/)?.[0] || "";
+}
+
+function noteSession(event) {
+  const session = sessionOf(event);
+  session.updatedAt = Date.now();
+  if (event.context?.project) session.project = event.context.project;
+  if (event.context?.topic) session.topic = event.context.topic;
+  const file = fileFrom(event);
+  if (file) session.files.set(file, (session.files.get(file) || 0) + 1);
+
+  if (event.type === "user_prompt") {
+    session.busy = true;
+    session.status = "working";
+    session.steps = 0;
+    session.errors = 0;
+    session.files = new Map();
+    session.question = "";
+    session.request = cleanRequest(event.userMessage || "");
+  } else if (event.type === "thinking" || event.type === "working" || event.type === "working_quiet") {
+    session.busy = true;
+    session.status = "working";
+    session.steps++;
+  } else if (event.type === "task_complete") {
+    session.busy = false;
+    session.status = "done";
+  } else if (event.type === "question") {
+    session.busy = false;
+    session.status = "question";
+    session.question = event.message || "";
+  } else if (event.type === "error") {
+    session.busy = false;
+    session.status = "error";
+    session.errors++;
+  }
+  scheduleAdvice();
+}
+
+function cleanRequest(text) {
+  return (text || "").replace(/\s+/g, " ").trim();
+}
+
+function doneMessage(session, count, duration) {
+  const lines = [];
+  const request = cleanRequest(session.request || session.topic || "");
+  if (request) lines.push(trunc(request, 120));
+
+  const file = topFile(session);
+  if (file) lines.push(file.count > 1 ? `${file.name} (${file.count})` : file.name);
+  let steps = "";
+  if (count > 0 && duration > 0) {
+    const time = duration > 60 ? `${Math.round(duration / 60)} ${t.min}` : `${duration}s`;
+    steps = `${count} ${t.stepsIn} ${time}`;
+  } else if (count > 0) {
+    steps = `${count} ${count === 1 ? t.step.toLowerCase() : "steps"}`;
+  } else if (duration > 0) {
+    steps = duration > 60 ? `${Math.round(duration / 60)} ${t.min}` : `${duration}s`;
+  }
+  if (steps) lines.push(`(${steps})`);
+  return trunc(lines.join("\n") || "Done", 200);
+}
+
+function topFile(session) {
+  let name = "";
+  let count = 0;
+  for (const [file, n] of session.files) {
+    if (n > count) { name = file; count = n; }
+  }
+  return name ? { name, count } : null;
+}
+
+function meaningfulAdvice() {
+  const quiet = [...sessions.values()].filter((session) => !session.busy).sort((a, b) => b.updatedAt - a.updatedAt);
+  const waiting = quiet.find((session) => session.status === "question" && session.question);
+  if (waiting) return trunc(fmt(t.advice.waiting, trunc(waiting.question, 90)), 180);
+
+  const session = quiet[0];
+  if (!session) return "";
+  const lines = [];
+  if (session.project) lines.push(fmt(t.advice.project, session.project));
+  const file = topFile(session);
+  if (file) lines.push(fmt(t.advice.file, file.count > 1 ? `${file.name} (${file.count})` : file.name));
+  if (session.steps > 1) lines.push(fmt(t.advice.steps, session.steps));
+  if (session.errors > 0) lines.push(fmt(t.advice.errors, session.errors));
+  if (!lines.length && session.topic) lines.push(fmt(t.advice.topic, trunc(session.topic, 90)));
+  return trunc(lines.join("\n"), 180);
+}
+
+function scheduleAdvice() {
+  if (muted || anyBusy()) {
+    clearTimeout(adviceTimer);
+    adviceTimer = null;
+    adviceGiven = false;
+    return;
+  }
+  if (adviceTimer || adviceGiven || sessions.size === 0) return;
+  adviceTimer = setTimeout(() => {
+    adviceTimer = null;
+    if (muted || anyBusy()) return;
+    const text = meaningfulAdvice();
+    adviceGiven = true;
+    if (!text || !agent) return;
+    playAnim("GetAttention", true);
+    setTimeout(() => showBubble(text), 150);
+  }, ADVICE_AFTER_MS);
+}
+
+// ====== Pet input ======
+function onPetMouseDown(e) {
+  if (e.button !== 0) return;
+  dragging = true;
+  dragDistance = 0;
+  dragStartX = e.screenX;
+  dragStartY = e.screenY;
+  window.clippy.dragStart();
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function onPetMouseMove(e) {
+  if (!dragging) return;
+  dragDistance = Math.abs(e.screenX - dragStartX) + Math.abs(e.screenY - dragStartY);
+  if (dragDistance > 5) {
+    e.preventDefault();
+    window.clippy.dragMove();
+  }
+}
+
+function onPetMouseUp() {
+  if (!dragging) return;
+  dragging = false;
+  window.clippy.dragEnd();
+  if (dragDistance < 8) {
+    if (clickTimer) {
+      clearTimeout(clickTimer);
+      clickTimer = null;
+      onDoubleClick();
+      return;
+    }
+    clickTimer = setTimeout(() => {
+      clickTimer = null;
+      dismissBubble();
+      window.clippy.focusApp(lastSource);
+    }, 220);
+  }
+}
+
+window.addEventListener("clippy-balloon-click", () => {
+  dismissBubble();
+  window.clippy.focusApp(lastSource);
+});
+
+function onPetContextMenu(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  window.clippy.showPetMenu({
+    muted,
+    character: currentCharacter,
+    characters: CHARACTERS,
+  });
+}
+
+function frameSize(next) {
+  const size = next && next._animator && next._animator._data && next._animator._data.framesize;
+  return Array.isArray(size) ? size : [124, 93];
+}
+
+function placePet(next) {
+  const el = next && next._el;
+  if (!el) return;
+  const [w, h] = frameSize(next);
+  const margin = 16;
+  el.style.position = "fixed";
+  el.style.right = "auto";
+  el.style.bottom = "auto";
+  el.style.margin = "0";
+  el.style.left = Math.max(margin, window.innerWidth - w - margin) + "px";
+  el.style.top = Math.max(margin, window.innerHeight - h - margin) + "px";
+}
+
+async function fitWindow(next) {
+  const [w, h] = frameSize(next);
+  await window.clippy.fitWindow({ width: Math.max(w + 80, 460), height: h + 280 });
+}
+
+let mouseIgnored = true;
+
+function setMouseIgnored(ignore) {
+  if (ignore === mouseIgnored) return;
+  mouseIgnored = ignore;
+  window.clippy.setIgnoreMouse(ignore);
+}
+
+function overPetOrBubble(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return !!(el && el !== document.body && el !== document.documentElement);
+}
+
+window.addEventListener("mousemove", (e) => {
+  if (dragging) {
+    setMouseIgnored(false);
+    return;
+  }
+  setMouseIgnored(!overPetOrBubble(e.clientX, e.clientY));
+}, true);
+
+window.addEventListener("mouseout", (e) => {
+  if (!e.relatedTarget && !dragging) setMouseIgnored(true);
+});
+
+function bindPet(next) {
+  const el = next && next._el;
+  if (!el) return;
+  el.addEventListener("mousedown", onPetMouseDown, true);
+  el.addEventListener("contextmenu", onPetContextMenu, true);
+  if (!windowDragBound) {
+    window.addEventListener("mousemove", onPetMouseMove, true);
+    window.addEventListener("mouseup", onPetMouseUp, true);
+    windowDragBound = true;
+  }
+}
+
+async function presentPet(next) {
+  bindPet(next);
+  await fitWindow(next);
+  next.show(true);
+  placePet(next);
+}
+
+function silenceSounds() {
+  const sounds = agent && agent._animator && agent._animator._sounds;
+  if (!sounds) return;
+  for (const key of Object.keys(sounds)) {
+    try { sounds[key].pause(); } catch { /* already stopped */ }
+  }
+}
+
+function applyMute() {
+  const animator = agent && agent._animator;
+  if (animator && !wrappedAnimators.has(animator)) {
+    const original = animator._playSound.bind(animator);
+    animator._playSound = function playSoundIfAudible() {
+      if (!muted) original();
+    };
+    wrappedAnimators.add(animator);
+  }
+  if (muted) {
+    silenceSounds();
+    dismissBubble();
+  }
+}
+
+function setMuted(next) {
+  muted = !!next;
+  localStorage.setItem("clippy-ai-muted", muted ? "1" : "0");
+  applyMute();
+  scheduleAdvice();
+}
+
+async function switchCharacter(id) {
+  if (!id || id === currentCharacter || switching) return;
+  if (!CHARACTERS.some((character) => character.id === id)) return;
+  switching = true;
+  const previous = agent;
+  try {
+    const next = await loadCharacter(id);
+    agent = next;
+    await presentPet(next);
+    if (previous && previous !== next) previous.dispose();
+    currentCharacter = id;
+    animName = "";
+    animStartedAt = 0;
+    localStorage.setItem("clippy-ai-character", id);
+    applyMute();
+    next.play("Greeting");
+    showBubble(t.greeting);
+  } catch (err) {
+    console.error("Character switch failed:", err);
+    agent = previous;
+  } finally {
+    switching = false;
+  }
 }
 
 // ====== Init ======
 async function init() {
   try {
-    agent = await initAgent(ClippyLoader);
-    agent.show();
-    const el = agent._el;
-    if (el) {
-      el.style.position = "fixed"; el.style.bottom = "10px"; el.style.right = "10px"; el.style.left = ""; el.style.top = "";
-
-      let dragging = false, dragDistance = 0, mouseDownTime = 0, startX = 0, startY = 0, clickTimer = null;
-      el.addEventListener("mousedown", (e) => {
-        if (e.button !== 0) return;
-        dragging = true; dragDistance = 0; startX = e.screenX; startY = e.screenY; mouseDownTime = Date.now();
-        window.clippy.dragStart(); e.preventDefault(); e.stopPropagation();
-      }, true);
-      window.addEventListener("mousemove", (e) => {
-        if (!dragging) return;
-        dragDistance = Math.abs(e.screenX - startX) + Math.abs(e.screenY - startY);
-        if (dragDistance > 5) { e.preventDefault(); window.clippy.dragMove(); }
-      }, true);
-      window.addEventListener("mouseup", () => {
-        if (!dragging) return; dragging = false; window.clippy.dragEnd();
-        const holdTime = Date.now() - mouseDownTime;
-        if (dragDistance < 6 && holdTime < 400) {
-          if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; onDoubleClick(); }
-          else { clickTimer = setTimeout(() => { clickTimer = null; window.clippy.focusVSCode(); }, 600); }
-        }
-      }, true);
+    try {
+      agent = await loadCharacter(currentCharacter);
+    } catch (err) {
+      console.error("Character load failed:", err);
+      currentCharacter = "clippy";
+      agent = await loadCharacter("clippy");
     }
-    setTimeout(() => { agent.play("Greeting"); showBubble(t.greeting); }, 800);
+    await presentPet(agent);
+    applyMute();
+    setTimeout(() => {
+      if (!agent) return;
+      agent.play("Greeting");
+      showBubble(t.greeting);
+    }, 800);
     setTimeout(() => setState("idle"), 8000);
-    startAnnoyingTips();
   } catch (err) { console.error("Clippy init failed:", err); }
 }
 
@@ -182,16 +489,41 @@ function onDoubleClick() {
   if (!agent) return;
   const anims = agent.animations ? agent.animations() : [];
   const fun = anims.filter(a => !a.startsWith("Idle") && a !== "Show" && a !== "Hide" && a !== "RestPose");
-  if (fun.length > 0) playAnim(pick(fun));
+  if (fun.length > 0) playAnim(pick(fun), true);
   setTimeout(() => showBubble(getContextPhrase()), 150);
 }
 
 // ====== Bubble ======
-function showBubble(text) {
-  if (!agent || !text) return;
-  agent.speak(text); window.clippy.bubbleShow();
-  clearTimeout(showBubble._timer);
-  showBubble._timer = setTimeout(() => window.clippy.bubbleHide(), Math.max(4000, text.length * 70));
+const QUICK_BUBBLE_MS = 2000;
+const STICKY_GRACE_MS = 1000;
+let bubbleSticky = false;
+let bubbleHideTimer = null;
+let stickyShownAt = 0;
+
+function dismissBubble() {
+  clearTimeout(bubbleHideTimer);
+  bubbleHideTimer = null;
+  bubbleSticky = false;
+  stickyShownAt = 0;
+  if (agent && agent.closeBalloon) agent.closeBalloon();
+}
+
+function showBubble(text, sticky) {
+  if (muted || !agent || !text) return;
+  if (bubbleSticky && !sticky) return;
+  clearTimeout(bubbleHideTimer);
+  bubbleHideTimer = null;
+  bubbleSticky = !!sticky;
+  stickyShownAt = bubbleSticky ? Date.now() : 0;
+  agent.speak(text);
+  window.clippy.bubbleShow();
+  if (!bubbleSticky) {
+    bubbleHideTimer = setTimeout(() => {
+      bubbleHideTimer = null;
+      bubbleSticky = false;
+      if (agent && agent.closeBalloon) agent.closeBalloon();
+    }, QUICK_BUBBLE_MS);
+  }
 }
 function canShowBubble() {
   const now = Date.now();
@@ -211,13 +543,31 @@ function getAnimation(toolName) {
   const map = { Bash: "CheckingSomething", Write: "Writing", Edit: "Writing", Read: "Searching", Grep: "Searching", Glob: "Searching", Agent: "GetTechy", WebSearch: "Searching" };
   return map[toolName] || "Thinking";
 }
-function playAnim(name) {
-  if (!agent) return;
+function playAnim(name, force) {
+  if (!agent || !name) return;
+  if (!agent.hasAnimation(name)) name = "Thinking";
+  if (!agent.hasAnimation(name)) return;
+  if (!force && name === animName) return;
+  const elapsed = Date.now() - animStartedAt;
+  if (!force && animName && elapsed < ANIM_HOLD_MS) {
+    pendingAnim = name;
+    if (!pendingTimer) {
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        const next = pendingAnim;
+        pendingAnim = null;
+        if (next) playAnim(next, true);
+      }, ANIM_HOLD_MS - elapsed);
+    }
+    return;
+  }
+  if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+  pendingAnim = null;
+  animName = name;
+  animStartedAt = Date.now();
   agent._queue.clear();
   if (agent._idleResolve) { agent._idleResolve(); agent._idlePromise = null; agent._idleResolve = null; }
-  agent._animator.showAnimation(name, (_, state) => {
-    if (state === 0 && currentState === "working") agent._animator._exiting = true;
-  });
+  agent._animator.showAnimation(name, () => {});
 }
 
 // ====== Build message ======
@@ -233,24 +583,23 @@ function buildMessage(event) {
 // ====== Event handler ======
 function handleEvent(event) {
   if (!agent) return;
+  if (event.source === "cursor" || event.source === "claude") lastSource = event.source;
+  if (bubbleSticky && event.type !== "task_complete" && event.type !== "question" && Date.now() - stickyShownAt >= STICKY_GRACE_MS) {
+    dismissBubble();
+  }
   trackStat(event); trackAction(event);
+  noteSession(event);
 
   switch (event.type) {
     case "user_prompt": {
-      setState("working"); startTask(); playAnim("Thinking");
-      _keepAwakeInterval = setInterval(() => {
-        if (currentState === "working" && agent) agent._animator.showAnimation("Thinking", () => {});
-        else clearInterval(_keepAwakeInterval);
-      }, 3000);
+      setState("working"); startTask(); playAnim("Thinking", true);
       break;
     }
     case "thinking": case "working": {
       setState("working");
-      if (_keepAwakeInterval) { clearInterval(_keepAwakeInterval); _keepAwakeInterval = null; }
-      tickTask(); playAnim(getAnimation(event.toolName));
-      if (taskToolCount > 1 && taskToolCount % 5 === 0) {
-        setTimeout(() => showBubble(`${t.step} ${taskToolCount}... ${pick(t.busy)}`), 150);
-      } else if (canShowBubble()) {
+      tickTask();
+      playAnim(getAnimation(event.toolName));
+      if (canShowBubble()) {
         const msg = buildMessage(event);
         if (msg) setTimeout(() => showBubble(trunc(msg, 120)), 150);
       }
@@ -261,23 +610,21 @@ function handleEvent(event) {
       break;
     }
     case "task_complete": {
-      setState("done"); const { count, duration } = endTask(); playAnim("Congratulate");
-      let msg = pick(t.complete);
-      if (count > 2) {
-        const mins = duration > 60 ? `${Math.round(duration / 60)} ${t.min}` : `${duration}s`;
-        msg += `\n(${count} ${t.stepsIn} ${mins})`;
-      }
-      setTimeout(() => showBubble(trunc(msg, 180)), 150);
+      setState("done"); const { count, duration } = endTask(); playAnim("Congratulate", true);
+      const session = sessionOf(event);
+      if (!session.request) session.request = cleanRequest(event.context?.topic || "");
+      const msg = doneMessage(session, count, duration);
+      setTimeout(() => showBubble(msg, true), 150);
       setTimeout(() => { if (currentState === "done") setState("idle"); }, 15000);
       break;
     }
     case "question": {
-      setState("question"); playAnim("GetAttention");
-      setTimeout(() => showBubble(trunc(event.message || pick(t.question), 160)), 150);
+      setState("question"); playAnim("GetAttention", true);
+      setTimeout(() => showBubble(trunc(event.message || pick(t.question), 160), true), 150);
       break;
     }
     case "error": {
-      setState("error"); const prev = rememberError(event.message || ""); playAnim("Alert");
+      setState("error"); const prev = rememberError(event.message || ""); playAnim("Alert", true);
       if (prev && prev.count > 1) {
         setTimeout(() => showBubble(`${t.errorRepeat} (${prev.count}x)\n${t.hadBefore} ${prev.count - 1}${t.timesBefore}`), 150);
       } else { setTimeout(() => showBubble(pick(t.error)), 150); }
@@ -290,6 +637,12 @@ function handleEvent(event) {
 window.clippy.onClaudeEvent((event) => {
   console.log("Event:", event.type, event.toolName, event.message?.slice(0, 50));
   handleEvent(event);
+});
+
+window.clippy.onMenuAction((action) => {
+  if (!action) return;
+  if (action.type === "mute") setMuted(!muted);
+  if (action.type === "character") switchCharacter(action.id);
 });
 
 init(); resetIdleTimer();

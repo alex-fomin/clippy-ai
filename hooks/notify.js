@@ -74,12 +74,37 @@ function getConversationContext(hook) {
   return ctx;
 }
 
+function detectSource() {
+  const env = process.env;
+  const hints = [
+    env.VSCODE_GIT_ASKPASS_NODE,
+    env.VSCODE_GIT_ASKPASS_MAIN,
+    env.GIT_ASKPASS,
+    env.VSCODE_IPC_HOOK,
+    env.CURSOR_TRACE_ID,
+    env.CURSOR_PROJECT_DIR,
+  ].filter(Boolean).join(" ");
+  if (env.CURSOR_TRACE_ID || env.CURSOR_AGENT || /cursor/i.test(hints)) return "cursor";
+  try {
+    const { execFileSync } = require("child_process");
+    let pid = process.ppid;
+    for (let i = 0; i < 8 && pid > 1; i++) {
+      const comm = execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).trim();
+      if (/cursor/i.test(comm)) return "cursor";
+      if (/claude/i.test(comm)) return "claude";
+      pid = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim());
+    }
+  } catch { /* fall through */ }
+  return "claude";
+}
+
 function buildPayload(eventType, hook) {
   const base = {
     sessionId: hook.session_id || `${process.pid}`,
     title: hook.cwd ? hook.cwd.split(/[/\\]/).pop() : "Claude Code",
     cwd: hook.cwd || process.cwd(),
     timestamp: Date.now(),
+    source: detectSource(),
   };
   const toolName = hook.tool_name || "";
   const toolInput = hook.tool_input || {};
@@ -95,7 +120,7 @@ function buildPayload(eventType, hook) {
         "Neue Aufgabe! Ich bin gespannt!",
         "Ah, da ist ja wieder jemand!",
       ];
-      return { ...base, type: "user_prompt", message: pick(WAKEUP), userMessage: trunc(userMsg, 100) };
+      return { ...base, type: "user_prompt", message: pick(WAKEUP), userMessage: trunc(userMsg, 160) };
     }
 
     case "thinking": {

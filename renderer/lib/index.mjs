@@ -201,8 +201,8 @@ var Balloon = class {
 		this._targetEl = targetEl;
 		this._hidden = true;
 		this._setup();
-		this.WORD_SPEAK_TIME = 200;
-		this.CLOSE_BALLOON_DELAY = 2e3;
+		this.WORD_SPEAK_TIME = 35;
+		this.CLOSE_BALLOON_DELAY = 14e3;
 		this._BALLOON_MARGIN = 15;
 	}
 	_setup() {
@@ -211,11 +211,12 @@ var Balloon = class {
 			position: "fixed",
 			zIndex: "10001",
 			cursor: "pointer",
+			pointerEvents: "auto",
 			background: "#ffc",
 			color: "black",
-			padding: "8px",
+			padding: "14px 16px",
 			border: "1px solid black",
-			borderRadius: "5px",
+			borderRadius: "8px",
 			display: "none"
 		});
 		this._tip = document.createElement("div");
@@ -227,13 +228,22 @@ var Balloon = class {
 		});
 		this._content = document.createElement("div");
 		Object.assign(this._content.style, {
-			maxWidth: "200px",
-			minWidth: "120px",
+			maxWidth: "380px",
+			minWidth: "220px",
 			fontFamily: "\"Microsoft Sans\", sans-serif",
-			fontSize: "10pt"
+			fontSize: "16px",
+			lineHeight: "1.35",
+			whiteSpace: "pre-wrap"
 		});
 		this._balloon.appendChild(this._tip);
 		this._balloon.appendChild(this._content);
+		this._balloon.addEventListener("mousedown", (e) => {
+			if (e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			this.hide(true);
+			window.dispatchEvent(new Event("clippy-balloon-click"));
+		});
 		document.body.appendChild(this._balloon);
 	}
 	reposition() {
@@ -346,11 +356,27 @@ var Balloon = class {
 		this._balloon.style.display = "block";
 	}
 	hide(fast) {
-		if (fast) {
-			this._balloon.style.display = "none";
+		if (this._hiding) {
+			window.clearTimeout(this._hiding);
+			this._hiding = null;
+		}
+		if (!fast) {
+			this._hiding = window.setTimeout(this._finishHideBalloon.bind(this), this.CLOSE_BALLOON_DELAY);
 			return;
 		}
-		this._hiding = window.setTimeout(this._finishHideBalloon.bind(this), this.CLOSE_BALLOON_DELAY);
+		window.clearTimeout(this._loop);
+		this._loop = null;
+		const release = this._active || this._hold;
+		this._active = false;
+		this._hold = false;
+		this._addWord = void 0;
+		this._balloon.style.display = "none";
+		this._hidden = true;
+		if (release && this._complete) {
+			const done = this._complete;
+			this._complete = void 0;
+			done();
+		}
 	}
 	_finishHideBalloon() {
 		if (this._active) return;
@@ -361,21 +387,34 @@ var Balloon = class {
 	_sayWords(text, hold, complete) {
 		this._active = true;
 		this._hold = hold;
-		let words = text.split(/[^\S-]/);
+		const tokens = [];
+		for (const line of String(text).split("\n")) {
+			if (tokens.length) tokens.push("\n");
+			for (const word of line.split(/[^\S-]/)) if (word) tokens.push(word);
+		}
 		let time = this.WORD_SPEAK_TIME;
 		let el = this._content;
 		let idx = 1;
+		const spoken = (count) => {
+			let out = "";
+			for (let i = 0; i < count && i < tokens.length; i++) {
+				const token = tokens[i];
+				if (token === "\n") out += "\n";
+				else out += (out && !out.endsWith("\n") ? " " : "") + token;
+			}
+			return out;
+		};
 		this._addWord = () => {
 			if (!this._active) return;
-			if (idx > words.length) {
+			if (idx > tokens.length) {
 				delete this._addWord;
 				this._active = false;
 				if (!this._hold) {
+					this._complete = void 0;
 					complete();
-					this.hide();
 				}
 			} else {
-				el.textContent = words.slice(0, idx).join(" ");
+				el.textContent = spoken(idx);
 				idx++;
 				this._loop = window.setTimeout(this._addWord, time);
 			}
@@ -395,7 +434,6 @@ var Balloon = class {
 	}
 	resume() {
 		if (this._addWord) this._addWord();
-		else if (!this._hold && !this._hidden) this._hiding = window.setTimeout(this._finishHideBalloon.bind(this), this.CLOSE_BALLOON_DELAY);
 	}
 	dispose() {
 		window.clearTimeout(this._loop);
@@ -433,6 +471,7 @@ var Agent = class {
 			position: "fixed",
 			zIndex: "10001",
 			cursor: "pointer",
+			pointerEvents: "auto",
 			display: "none"
 		});
 		document.body.appendChild(this._el);
@@ -570,7 +609,7 @@ var Agent = class {
 		}, this);
 	}
 	closeBalloon() {
-		this._balloon.hide();
+		this._balloon.hide(true);
 	}
 	delay(time) {
 		time = time || 250;
@@ -586,7 +625,7 @@ var Agent = class {
 	stop() {
 		this._queue.clear();
 		this._animator.exitAnimation();
-		this._balloon.hide();
+		this._balloon.hide(true);
 	}
 	hasAnimation(name) {
 		return this._animator.hasAnimation(name);

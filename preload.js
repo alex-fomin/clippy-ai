@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld("clippy", {
   dragEnd: () => ipcRenderer.send("drag-end"),
   bubbleShow: () => ipcRenderer.send("bubble-show"),
   bubbleHide: () => ipcRenderer.send("bubble-hide"),
-  focusVSCode: () => ipcRenderer.send("focus-vscode"),
+  focusApp: (source) => ipcRenderer.send("focus-app", source),
   onSetLanguage: (cb) => ipcRenderer.on("set-language", (_e, lang) => cb(lang)),
+  showPetMenu: (state) => ipcRenderer.send("pet-context-menu", state),
+  onMenuAction: (cb) => ipcRenderer.on("pet-menu-action", (_e, action) => cb(action)),
+  fitWindow: (size) => ipcRenderer.invoke("fit-window", size),
+  setIgnoreMouse: (ignore) => ipcRenderer.send("set-ignore-mouse", !!ignore),
 });

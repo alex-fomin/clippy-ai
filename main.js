@@ -37,6 +37,13 @@ function pinWindow() {
 let win = null;
 let tray = null;
 let quitting = false;
+let userHid = false;
+
+function revealWindow() {
+  if (quitting || userHid || !win || win.isDestroyed()) return;
+  if (!win.isVisible()) win.showInactive();
+  pinWindow();
+}
 const sessions = new Map();
 const PORT = 19542;
 
@@ -44,11 +51,11 @@ function createWindow() {
   const display = screen.getPrimaryDisplay();
   const workArea = display.workArea;
   const scale = display.scaleFactor || 1;
-  const winW = 300;
-  const winH = 350;
+  const winW = 320;
+  const winH = 420;
   console.log("workArea:", JSON.stringify(workArea), "scale:", scale);
 
-  win = new BrowserWindow({
+  const windowOptions = {
     width: winW,
     height: winH,
     x: workArea.x + workArea.width - winW - 20,
@@ -59,17 +66,20 @@ function createWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
+    focusable: process.platform !== "darwin",
     hasShadow: false,
-    type: process.platform === "darwin" ? "panel" : "toolbar",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
-  });
+  };
+  if (process.platform !== "darwin") windowOptions.type = "toolbar";
+  win = new BrowserWindow(windowOptions);
 
   pinWindow();
+  win.setIgnoreMouseEvents(true, { forward: true });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
 
   win.webContents.on("did-finish-load", () => {
@@ -77,8 +87,10 @@ function createWindow() {
   });
 
   win.on("close", (e) => {
-    if (!quitting) { e.preventDefault(); win.hide(); }
+    if (!quitting) { e.preventDefault(); userHid = true; win.hide(); }
   });
+
+  win.on("blur", () => revealWindow());
 
   win.webContents.on("console-message", (_e, _lvl, msg) => {
     console.log("[R]", msg);
@@ -107,12 +119,16 @@ function createTray() {
     tray = new Tray(icon);
     tray.setToolTip("Clippy AI");
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "Show", click: () => win && win.show() },
-      { label: "Hide", click: () => win && win.hide() },
+      { label: "Show", click: () => { userHid = false; win && win.showInactive(); } },
+      { label: "Hide", click: () => { userHid = true; win && win.hide(); } },
       { type: "separator" },
       { label: "Quit", click: () => { quitting = true; app.quit(); } },
     ]));
-    tray.on("click", () => win && (win.isVisible() ? win.hide() : win.show()));
+    tray.on("click", () => {
+      if (!win) return;
+      if (win.isVisible()) { userHid = true; win.hide(); }
+      else { userHid = false; win.showInactive(); }
+    });
     return true;
   } catch (e) { console.log("Tray error:", e.message); return false; }
 }
@@ -157,10 +173,11 @@ function onEvent(event) {
   if (win && !win.isDestroyed()) {
     win.webContents.send("claude-event", { ...event, sessions: [...sessions.values()] });
     if (["task_complete", "question", "error"].includes(event.type)) {
-      // Grow window for speech bubble
       resizeForBubble(true);
-      win.show();
-      win.moveTop();
+      if (!userHid) {
+        if (!win.isVisible()) win.showInactive();
+        win.moveTop();
+      }
     }
   }
 }
@@ -193,26 +210,91 @@ app.on("ready", () => {
   serverRefs = startServer();
   setupAutostart();
 
-  ipcMain.on("hide-window", () => win && win.hide());
+  ipcMain.on("hide-window", () => { userHid = true; win && win.hide(); });
+  ipcMain.on("set-ignore-mouse", (_e, ignore) => {
+    if (!win || win.isDestroyed()) return;
+    if (ignore) win.setIgnoreMouseEvents(true, { forward: true });
+    else win.setIgnoreMouseEvents(false);
+  });
+
+  ipcMain.handle("fit-window", (_e, size) => {
+    if (!win || win.isDestroyed()) return false;
+    const width = Math.max(280, Math.min(640, Number(size && size.width) || 460));
+    const height = Math.max(320, Math.min(760, Number(size && size.height) || 480));
+    const area = screen.getPrimaryDisplay().workArea;
+    win.setBounds({
+      width,
+      height,
+      x: Math.round(area.x + area.width - width - 20),
+      y: Math.round(area.y + area.height - height - 20),
+    });
+    revealWindow();
+    return true;
+  });
+
+  ipcMain.on("pet-context-menu", (_e, state) => {
+    if (!win || win.isDestroyed()) return;
+    userHid = false;
+    revealWindow();
+    const characters = Array.isArray(state && state.characters) ? state.characters : [];
+    const menu = Menu.buildFromTemplate([
+      {
+        label: "Mute",
+        type: "checkbox",
+        checked: !!(state && state.muted),
+        click: () => {
+          revealWindow();
+          if (win && !win.isDestroyed()) win.webContents.send("pet-menu-action", { type: "mute" });
+        },
+      },
+      {
+        label: "Выбрать персонажа",
+        submenu: characters.map((character) => ({
+          label: String(character.label || character.id),
+          type: "radio",
+          checked: character.id === (state && state.character),
+          click: () => {
+            revealWindow();
+            if (win && !win.isDestroyed()) {
+              win.webContents.send("pet-menu-action", { type: "character", id: character.id });
+            }
+          },
+        })),
+      },
+      { type: "separator" },
+      {
+        label: "Выход",
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    if (process.platform === "darwin") win.setFocusable(true);
+    menu.once("menu-will-close", () => {
+      if (process.platform === "darwin" && win && !win.isDestroyed()) win.setFocusable(false);
+    });
+    menu.popup({ window: win });
+  });
 
   // Resize window when bubble shows/hides
   ipcMain.on("bubble-show", () => resizeForBubble(true));
   ipcMain.on("bubble-hide", () => resizeForBubble(false));
 
   // Click-to-Focus: bring VSCode to front (10)
-  ipcMain.on("focus-vscode", () => {
+  ipcMain.on("focus-app", (_e, source) => {
     try {
-      // Temporarily drop alwaysOnTop so target app can grab focus
       if (win) win.setAlwaysOnTop(false);
-      const script = path.join(__dirname, "hooks", process.platform === "darwin" ? "focus-vscode.scpt" : "focus-vscode.ps1");
+      const script = path.join(__dirname, "hooks", "focus-vscode.ps1");
+      const appName = source === "cursor" ? "Cursor" : "Claude";
       const cmd = process.platform === "darwin"
-        ? ["osascript", [script]]
+        ? ["open", ["-a", appName]]
         : ["powershell.exe", ["-NoProfile", "-File", script]];
       execFile(cmd[0], cmd[1], { timeout: 3000 }, (err) => {
-        if (err) console.log("focus-vscode err:", err.message);
+        if (err) console.log("focus-app err:", err.message);
         setTimeout(() => pinWindow(), 500);
       });
-    } catch (e) { console.log("focus-vscode err:", e.message); }
+    } catch (e) { console.log("focus-app err:", e.message); }
   });
 
   // Dragging

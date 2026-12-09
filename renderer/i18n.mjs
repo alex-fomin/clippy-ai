@@ -48,6 +48,14 @@ export const de = {
   greeting: "Hallo! Ich bin Clippy!\nKlick = VSCode oeffnen\nDoppelklick = Spruch",
   step: "Schritt", stepsIn: "Schritte in", min: "Min",
   errorRepeat: "Schon wieder dieser Fehler!", hadBefore: "Das hatten wir schon", timesBefore: "x vorher!",
+  advice: {
+    waiting: 'Wartet auf deine Antwort: "%s"',
+    project: "Fertig in %s.",
+    file: "Die meisten Aenderungen waren in %s.",
+    steps: "%d Schritte in diesem Durchgang.",
+    errors: "%d Befehle sind fehlgeschlagen.",
+    topic: 'Letzte Aufgabe: "%s"',
+  },
   ctx: {
     topicStill: 'Ihr redet immer noch ueber "%s"? Wird das heute noch was?',
     topicLetter: '"%s" - soll ich einen Brief darueber schreiben?',
@@ -119,6 +127,14 @@ export const en = {
   greeting: "Hi! I'm Clippy!\nClick = open VSCode\nDouble-click = quip",
   step: "Step", stepsIn: "steps in", min: "min",
   errorRepeat: "This error again!", hadBefore: "We've seen this", timesBefore: "x before!",
+  advice: {
+    waiting: 'Waiting on your answer: "%s"',
+    project: "Finished in %s.",
+    file: "Most of the edits were in %s.",
+    steps: "%d steps in this turn.",
+    errors: "%d commands failed.",
+    topic: 'Last request: "%s"',
+  },
   ctx: {
     topicStill: 'Still talking about "%s"? Are we finishing this?',
     topicLetter: '"%s" - sounds hard. Should I write a letter about it?',
